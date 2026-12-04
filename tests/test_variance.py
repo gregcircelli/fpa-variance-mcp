@@ -94,3 +94,32 @@ def test_division_export_has_no_division_tab(data, tmp_path):
 
     out = export_report(data, "division", "Houston", "2026-10", output_dir=tmp_path)
     assert "By Division" not in out["sheets"]
+
+
+def test_unmapped_accounts_lists_charlotte(data):
+    out = data.unmapped_accounts("2026-10")
+    assert [(u["native_account"], u["division"]) for u in out["unmapped"]] == [("69250", "Charlotte")]
+    assert {"native_account": "69000", "std_line": "other_opex"} in out["existing_mappings_for_reference"]["erp_c"]
+
+
+def test_add_mapping_clears_block_and_logs(data):
+    before = data.variance_report("division", "Charlotte", "2026-10")
+    assert before["status"].startswith("BLOCKED")
+    out = data.add_account_mapping("erp_c", "69250", "other_opex", "Greg", "New office supplies account")
+    assert out["checks_after_mapping"]["2026-10"]["all_passed"]
+    after = data.variance_report("division", "Charlotte", "2026-10")
+    assert not after["status"].startswith("BLOCKED")
+    opex = lambda r: next(l["actual"] for l in r["lines"] if l["line"] == "other_opex")
+    assert opex(after) - opex(before) == pytest.approx(18_400)
+    assert data.mapping_log()[-1]["approved_by"] == "Greg"
+
+
+def test_mapping_guards(data):
+    with pytest.raises(ValueError):
+        data.add_account_mapping("erp_c", "69000", "other_opex", "Greg", "already mapped")
+    with pytest.raises(ValueError):
+        data.add_account_mapping("erp_c", "69250", "travel", "Greg", "not a real line")
+    with pytest.raises(ValueError):
+        data.add_account_mapping("erp_c", "69250", "other_opex", "", "no approver")
+    with pytest.raises(ValueError):
+        data.add_account_mapping("erp_z", "69250", "other_opex", "Greg", "unknown ERP")

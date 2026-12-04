@@ -300,8 +300,100 @@ class FPAData:
             ).fetchall()
         return {"report_id": report_id, "history": [dict(r) for r in rows]}
 
+    # ---------- account mapping ----------
+
+    def unmapped_accounts(self, period: str | None = None) -> dict:
+        """GL accounts with no mapping, with the amounts sitting in them and the
+        existing mappings for the same ERP as a reference."""
+        where = "AND g.period = ?" if period else ""
+        args = [period] if period else []
+        with self._con() as con:
+            rows = con.execute(
+                f"""
+                SELECT g.source_erp, g.native_account, g.division, g.period, SUM(g.amount) AS amt
+                FROM gl_actuals g
+                LEFT JOIN account_map m ON m.source_erp = g.source_erp AND m.native_account = g.native_account
+                WHERE m.std_line IS NULL {where}
+                GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 4
+                """,
+                args,
+            ).fetchall()
+            erps = sorted({r["source_erp"] for r in rows})
+            existing = {
+                e: [dict(r) for r in con.execute(
+                    "SELECT native_account, std_line FROM account_map WHERE source_erp = ? ORDER BY native_account", (e,)
+                ).fetchall()]
+                for e in erps
+            }
+        return {
+            "unmapped": [
+                {"source_erp": r["source_erp"], "native_account": r["native_account"], "division": r["division"],
+                 "period": r["period"], "amount": round(r["amt"], 2)}
+                for r in rows
+            ],
+            "existing_mappings_for_reference": existing,
+            "standard_lines": STD_LINES,
+        }
+
+    def add_account_mapping(
+        self, source_erp: str, native_account: str, std_line: str, approved_by: str, reason: str
+    ) -> dict:
+        """Map a GL account to a standard P&L line, log who approved it and why,
+        and rerun the checks for every period the account touches."""
+        if std_line not in STD_LINES:
+            raise ValueError(f"std_line must be one of {STD_LINES}")
+        if not approved_by.strip() or not reason.strip():
+            raise ValueError("approved_by and reason are required: every mapping change needs an owner and a why")
+        with self._con() as con:
+            _ensure_mapping_log(con)
+            known_erps = {r[0] for r in con.execute("SELECT DISTINCT source_erp FROM divisions")}
+            if source_erp not in known_erps:
+                raise ValueError(f"Unknown ERP {source_erp!r}. Options: {sorted(known_erps)}")
+            current = con.execute(
+                "SELECT std_line FROM account_map WHERE source_erp = ? AND native_account = ?",
+                (source_erp, native_account),
+            ).fetchone()
+            if current:
+                raise ValueError(
+                    f"{source_erp} {native_account} is already mapped to {current[0]}. "
+                    "Remapping an existing account changes history and isn't supported here."
+                )
+            impact = con.execute(
+                "SELECT period, division, SUM(amount) AS amt FROM gl_actuals "
+                "WHERE source_erp = ? AND native_account = ? GROUP BY 1, 2 ORDER BY 1",
+                (source_erp, native_account),
+            ).fetchall()
+            con.execute("INSERT INTO account_map VALUES (?,?,?)", (source_erp, native_account, std_line))
+            con.execute(
+                "INSERT INTO mapping_log (source_erp, native_account, std_line, approved_by, reason) VALUES (?,?,?,?,?)",
+                (source_erp, native_account, std_line, approved_by, reason),
+            )
+        periods = sorted({r["period"] for r in impact})
+        return {
+            "mapped": {"source_erp": source_erp, "native_account": native_account, "std_line": std_line,
+                       "approved_by": approved_by, "reason": reason},
+            "now_flowing_into_reports": [
+                {"period": r["period"], "division": r["division"], "line": LABELS[std_line], "amount": round(r["amt"], 2)}
+                for r in impact
+            ] or "No activity in this account yet",
+            "checks_after_mapping": {p: self.run_checks(p) for p in periods},
+        }
+
+    def mapping_log(self) -> list[dict]:
+        with self._con() as con:
+            _ensure_mapping_log(con)
+            return [dict(r) for r in con.execute("SELECT * FROM mapping_log ORDER BY logged_at").fetchall()]
+
 
 # ---------- helpers ----------
+
+def _ensure_mapping_log(con: sqlite3.Connection) -> None:
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS mapping_log (
+               source_erp TEXT, native_account TEXT, std_line TEXT, approved_by TEXT, reason TEXT,
+               logged_at TEXT DEFAULT CURRENT_TIMESTAMP)"""
+    )
+
 
 def _with_subtotals(d: dict[str, float]) -> dict[str, float]:
     d = dict(d)

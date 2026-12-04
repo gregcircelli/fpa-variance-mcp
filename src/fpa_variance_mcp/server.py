@@ -89,6 +89,32 @@ def run_checks(period: str) -> dict:
 
 
 @mcp.tool()
+def list_unmapped_accounts(period: str | None = None) -> dict:
+    """GL accounts that aren't mapped to the standard P&L, with the amounts in them.
+    Also returns the existing mappings for the same ERP, to help decide where each belongs.
+    Omit period to see every period."""
+    return data().unmapped_accounts(period)
+
+
+@mcp.tool()
+def add_account_mapping(
+    source_erp: str,
+    native_account: str,
+    std_line: Literal["revenue", "direct_labor", "subcontractors", "indirect_labor", "other_opex"],
+    approved_by: str,
+    reason: str,
+) -> dict:
+    """Map an unmapped GL account to a standard P&L line, log who approved it and why,
+    and rerun the data checks for the periods it affects.
+
+    Only call this when the user has explicitly said which line the account belongs to
+    and who is approving it. You can suggest a line based on the existing mappings, but
+    never pick one and apply it on your own. Existing mappings can't be changed here.
+    """
+    return data().add_account_mapping(source_erp, native_account, std_line, approved_by, reason)
+
+
+@mcp.tool()
 def export_to_excel(
     level: Level,
     period: str,
@@ -115,6 +141,12 @@ def log_review(report_id: str, reviewer: str, decision: Literal["approved", "cha
     """Record a human sign-off (or a request for changes) against a report_id.
     Only call this when the reviewer has explicitly said so."""
     return data().log_review(report_id, reviewer, decision, notes)
+
+
+@mcp.tool()
+def get_mapping_log() -> list[dict]:
+    """Every account mapping added through add_account_mapping: who approved it, why, and when."""
+    return data().mapping_log()
 
 
 @mcp.prompt()
