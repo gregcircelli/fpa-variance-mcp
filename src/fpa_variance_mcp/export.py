@@ -88,8 +88,8 @@ def export_report(
 
 # ---------- sheets ----------
 
-def _variance_sheet(ws, report, t: Thresholds):
-    ws.title = "Variance"
+def _variance_sheet(ws, report, t: Thresholds, title: str = "Variance"):
+    ws.title = title
     sc = report["scope"]
     ws["A1"] = f"{sc['name']} | {sc['period']}{' YTD' if sc['ytd'] else ''} | Budget vs Actual"
     ws["A1"].font = _f(bold=True, size=14)
@@ -166,7 +166,7 @@ def _variance_sheet(ws, report, t: Thresholds):
     _widths(ws, [30, 15, 15, 15, 12, 12, 10])
     ws.sheet_properties.tabColor = "1F3864"
     # Remember where revenue variance sits, for the bridge tie-out
-    report["_rev_var_cell"] = f"Variance!$D${rows['revenue']}"
+    report["_rev_var_cell"] = f"'{title}'!$D${rows['revenue']}"
 
 
 def _bridge_sheet(ws, report, drv):

@@ -12,6 +12,7 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 
+from .close import CloseManager
 from .export import export_report
 from .sample_data import build
 from .variance import DEFAULT_DB, FPAData, Thresholds
@@ -24,11 +25,17 @@ mcp = MCPServer(
         "Tools for monthly FP&A variance analysis over a multi-ERP actuals database. "
         "Always run variance_report before writing commentary, and never present a report "
         "as final: if status is BLOCKED, say what failed and stop; if it is DRAFT, list the "
-        "review_items and ask the reviewer to confirm drivers before anything is distributed."
+        "review_items and ask the reviewer to confirm drivers before anything is distributed. "
+        "Month-end close: start_close, then advance_close repeatedly; it runs the steps in a fixed order "
+        "and returns a checkpoint whenever a person has to decide something (account mappings, "
+        "commentary, final sign-off). A checkpoint means stop and ask the user. Never approve anything "
+        "yourself: call add_account_mapping or approve_checkpoint only after the user says so in chat, "
+        "using the approver's name from the user's own words."
     ),
 )
 
 _data: FPAData | None = None
+_close: CloseManager | None = None
 
 
 def data() -> FPAData:
@@ -39,6 +46,13 @@ def data() -> FPAData:
             build(path)  # first run: create the synthetic dataset
         _data = FPAData(path)
     return _data
+
+
+def close() -> CloseManager:
+    global _close
+    if _close is None or _close.data is not data():
+        _close = CloseManager(data())
+    return _close
 
 
 @mcp.tool()
@@ -147,6 +161,87 @@ def log_review(report_id: str, reviewer: str, decision: Literal["approved", "cha
 def get_mapping_log() -> list[dict]:
     """Every account mapping added through add_account_mapping: who approved it, why, and when."""
     return data().mapping_log()
+
+
+# ---------- month-end close ----------
+
+
+@mcp.tool()
+def start_close(period: str) -> dict:
+    """Start a month-end close run for a period (YYYY-MM). Refuses if there are no actuals
+    for the period, or if it is already CLOSED (that needs reopen_close)."""
+    return close().start_close(period)
+
+
+@mcp.tool()
+def advance_close(close_id: int) -> dict:
+    """Run the close's automatic steps in order (pull, checks, reports, pack) until the next
+    checkpoint, and return what was done and what is needed from a person.
+
+    If `checkpoint` is set, stop and present it to the user: what's needed and why. Don't
+    approve it yourself. Mapping checkpoints list a *proposed* line per account; apply one
+    only with add_account_mapping after the user approves it and names who is approving.
+    """
+    return close().advance_close(close_id)
+
+
+@mcp.tool()
+def close_status(close_id: int) -> dict:
+    """Where a close run stands: step, status, whether it's waiting on a person, approvals,
+    report IDs, key numbers and where the pack is saved."""
+    return close().close_status(close_id)
+
+
+@mcp.tool()
+def submit_commentary(close_id: int, text: str) -> dict:
+    """Submit draft management commentary at the COMMENTARY checkpoint. Every $ and % figure
+    is checked against the close's variance reports; text with a figure that isn't in the
+    reports is rejected. Submitting doesn't approve it: a person still has to."""
+    return close().submit_commentary(close_id, text)
+
+
+@mcp.tool()
+def approve_checkpoint(
+    close_id: int, checkpoint: Literal["commentary", "final"], approved_by: str, notes: str = ""
+) -> dict:
+    """Record a person's approval of the commentary or the final sign-off. Final sign-off
+    sets the close to CLOSED and locks it.
+
+    Only call this when the user has explicitly approved in chat, and use the approver's
+    name from the user's own words. Never approve on the user's behalf.
+    """
+    return close().approve_checkpoint(close_id, checkpoint, approved_by, notes)
+
+
+@mcp.tool()
+def reopen_close(close_id: int, reopened_by: str, reason: str) -> dict:
+    """Reopen a CLOSED close run. Needs a name and a reason, both logged. The run goes back to
+    REPORTS, so the commentary and final sign-off have to be done again."""
+    return close().reopen_close(close_id, reopened_by, reason)
+
+
+@mcp.tool()
+def get_close_log(close_id: int) -> list[dict]:
+    """The close run's audit trail: every step with a timestamp, the actor (agent or a
+    person), the result and details."""
+    return close().get_close_log(close_id)
+
+
+@mcp.prompt()
+def run_month_end_close(period: str) -> str:
+    """Run the first pass of month-end close for a period."""
+    return (
+        f"Run the month-end close for {period}. Call start_close (if a run for {period} is already in "
+        "progress, use close_status and continue it), then call advance_close until it returns a "
+        "checkpoint. At each checkpoint, lead with what's needed and why, in plain words, then stop and "
+        "wait for the user. Never approve anything for the user: call add_account_mapping or "
+        "approve_checkpoint only after they say so, and take the approver's name from the user's own "
+        "words. At the commentary checkpoint, draft the commentary only from figures in the stored "
+        "reports and submit it with submit_commentary; if it's rejected, fix the figures it names. "
+        "After the user approves, call advance_close again. When the close is CLOSED, finish with a "
+        "close summary: status, EBITDA vs budget, the top drivers, any open items, and where the close "
+        "pack is saved. Every number must come from a tool result."
+    )
 
 
 @mcp.prompt()

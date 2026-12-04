@@ -37,8 +37,60 @@ The AI client does the writing on top of the tool output. The tools do the numbe
 | `get_mapping_log` | Who approved each mapping, why, and when |
 | `export_to_excel` | Same report as a formatted .xlsx (Variance, Revenue Bridge, By Division, Commentary, Checks) |
 | `log_review` | Record an approval or a request for changes against a report |
+| `start_close` | Start a month-end close run for a period |
+| `advance_close` | Run the close's automatic steps up to the next human checkpoint |
+| `close_status` | Where a close stands: step, approvals, key numbers, pack location |
+| `submit_commentary` | Submit close commentary; rejected if it has a figure that isn't in the reports |
+| `approve_checkpoint` | A named person approves the commentary or the final sign-off |
+| `reopen_close` | Reopen a closed period, with a name and a reason |
+| `get_close_log` | The close run's audit trail |
 
-There's also a `monthly_variance_commentary` prompt that tells the client how to write the commentary from the report.
+There's also a `monthly_variance_commentary` prompt that tells the client how to write the commentary from the report, and a `run_month_end_close` prompt that drives the close agent.
+
+## Month-end close agent
+
+One request ("close October") runs the first pass of month-end close in a fixed order. The agent does the mechanical work itself and stops wherever a person has to decide something. The order and the stops are enforced in code (`close.py`), not just in the prompt, so the client can't skip a step or approve its own work.
+
+A close run is a state machine stored in SQLite. The client calls `advance_close` repeatedly; each call runs the automatic steps until it reaches a checkpoint, then returns what's needed from a person.
+
+```
+1. OPEN        start_close(period): refuses if there are no actuals or the period is already CLOSED
+2. PULL        row counts and totals by ERP and division, so the log shows what was loaded
+3. CHECKS      run_checks for the whole company
+4. MAPPING  *  only if accounts are unmapped: a proposed line for each, approved via add_account_mapping
+5. REPORTS     variance reports for consolidated, each region and each division; flagged lines ranked by EBITDA impact
+6. COMMENTARY* the client drafts commentary from the reports; a person approves it
+7. PACK        exports/close_<period>.xlsx: Summary, Variance tabs, Review Items, Commentary, Close Log
+8. SIGN-OFF *  a person gives final approval; the period is CLOSED and locked
+               reopen_close(close_id, reopened_by, reason) logs why and returns the run to REPORTS
+   * = human checkpoint
+```
+
+**Why the checkpoints are where they are**
+
+- **Mapping:** where a new GL account belongs is a judgment call, and it changes what every report says. The agent proposes a line with a simple rule (same ERP, nearest existing account number: 69250 sits next to 69000, so other opex) and explains why, but a named person has to approve it through `add_account_mapping`. The run can't move past MAPPING until every account is mapped and the checks pass.
+- **Commentary:** this is what management reads. The client writes it, but `submit_commentary` rejects any dollar or percent figure that doesn't match a report value within rounding, and a person still has to approve it.
+- **Final sign-off:** closing locks the period, so only a person can do it, and only after the commentary is approved and the pack is exported. A closed run can't be changed; reopening needs a name and a reason.
+
+The agent never approves anything. Approvals need a named person, they come only through `add_account_mapping` or `approve_checkpoint` after the user says so in chat, and names like "agent" or "Claude" are refused. Every step writes to the close log (timestamp, step, actor, result, details), which is the audit trail and goes in the pack.
+
+**Example conversation** (synthetic)
+
+```
+You:     Close October.
+Claude:  Close 1 is stopped at MAPPING. Account 69250 in erp_c (Charlotte, $18K) isn't mapped, so
+         October won't tie out. I'd propose other opex: the nearest account, 69000, is other opex.
+         Who's approving, and is other opex right?
+You:     Yes, other opex. Approved by me, Pat Reviewer. It's the new office supplies account.
+Claude:  Mapped and logged. Checks pass and the reports are generated. EBITDA is $2.01M vs a $2.03M
+         budget, $20K unfavorable; Houston (-$101K) and Dallas ($89K) drive it. Draft commentary below.
+You:     Looks good. Approved, Pat Reviewer.
+Claude:  The pack is at exports/close_2026-10.xlsx. Ready for final sign-off when you are.
+You:     Signed off. Pat Reviewer.
+Claude:  October is CLOSED. EBITDA $2.01M vs $2.03M budget (-1.0%). No open items.
+```
+
+To see the whole flow without an AI client, run `python scripts/close_demo.py 2026-10`. It works on a fresh copy of the synthetic database (so it can be rerun and never touches `data/fpa.db`), approves every checkpoint as "Demo User", tries a made-up figure and an early sign-off to show they're refused, and writes the pack to `exports/close_2026-10.xlsx`.
 
 ## Sample data
 
@@ -96,13 +148,18 @@ With Claude Code: `claude mcp add fpa-variance -- /full/path/to/.venv/bin/python
 ```
 src/fpa_variance_mcp/
   variance.py      # the engine: pulls, variances, bridge, flags, commentary, checks, review log
+  close.py         # month-end close agent: state machine, checkpoints, close log, close pack
   export.py        # Excel export with live formulas
   server.py        # MCP tools over the engine
   sample_data.py   # synthetic multi-ERP dataset
-scripts/           # generate_data.py, demo.py
+scripts/           # generate_data.py, demo.py, close_demo.py
 tests/             # pytest
 examples/          # sample output
 ```
+
+## How this was built
+
+Designed by me, built with Claude Code. I set the steps, the controls and the checkpoints of the month-end close agent (what runs automatically, where it has to stop for a person, and what it's never allowed to do), and checked the numbers it produces against the variance reports.
 
 ## What I'd add next
 
