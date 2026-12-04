@@ -27,7 +27,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment
 
 from .export import DEFAULT_EXPORT_DIR, MONEY, PCT, _f, _header_row, _variance_sheet, _widths
-from .variance import COST_LINES, LABELS, FPAData, Thresholds
+from .variance import COST_LINES, LABELS, STD_LINES, FPAData, Thresholds
 
 STEPS = ["OPEN", "PULL", "CHECKS", "MAPPING", "REPORTS", "COMMENTARY", "PACK", "SIGNOFF", "CLOSED"]
 CHECKPOINTS = {"MAPPING", "COMMENTARY", "SIGNOFF"}
@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS close_log (
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    """Close timestamps are UTC and say so, wherever they're shown."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def _person(name: str, what: str) -> str:
@@ -559,21 +560,29 @@ def suggest_mapping(account: str, existing: list[tuple[str, str]]) -> dict:
 
 
 def review_items(reports: list[dict]) -> list[dict]:
-    """Every flagged line across the stored reports, ranked by absolute EBITDA impact.
-    Cost lines move EBITDA the opposite way to their variance."""
+    """Flagged P&L lines from the division reports, ranked by the size of their effect on
+    EBITDA. Only the five standard lines count: gross margin and EBITDA are subtotals of
+    them, and region/consolidated reports would count the same division twice. Cost
+    lines move EBITDA the opposite way to their variance. Each item carries its
+    division's EBITDA variance as context."""
     out = []
     for r in reports:
-        for l in r["lines"]:
+        if r["scope"]["level"] != "division":
+            continue
+        by = {l["line"]: l for l in r["lines"]}
+        for line in STD_LINES:
+            l = by[line]
             if not l["needs_review"]:
                 continue
-            impact = -l["variance"] if l["line"] in COST_LINES else l["variance"]
+            effect = -l["variance"] if line in COST_LINES else l["variance"]
             out.append({
-                "scope": r["scope"]["name"], "level": r["scope"]["level"], "report_id": r["report_id"],
-                "line": l["line"], "label": l["label"], "actual": l["actual"], "budget": l["budget"],
+                "division": r["scope"]["name"], "report_id": r["report_id"],
+                "line": line, "label": l["label"], "actual": l["actual"], "budget": l["budget"],
                 "variance": l["variance"], "variance_pct": l["variance_pct"], "favorable": l["favorable"],
-                "ebitda_impact": round(impact, 2),
+                "effect_on_ebitda": round(effect, 2),
+                "division_ebitda_variance": by["ebitda"]["variance"],
             })
-    out.sort(key=lambda x: (-abs(x["ebitda_impact"]), x["scope"], x["line"]))
+    out.sort(key=lambda x: (-abs(x["effect_on_ebitda"]), x["division"], x["line"]))
     for i, x in enumerate(out, 1):
         x["rank"] = i
     return out
@@ -670,37 +679,41 @@ def _summary_sheet(ws, run, summary: dict, approvals: list[dict]):
     ws.cell(row=r, column=1, value="Open items").font = _f(bold=True)
     ws.cell(row=r, column=2, value="; ".join(summary.get("open_items", [])) or "None").font = _f()
     r += 2
-    _header_row(ws, r, ["Approval", "Approved by", "When (UTC)", "Detail"])
+    _header_row(ws, r, ["Approval", "Approved by", "When", "Detail"])
     for a in approvals or [{"checkpoint": "none yet", "approved_by": "", "at": "", "detail": ""}]:
         r += 1
         for col, k in enumerate(["checkpoint", "approved_by", "at", "detail"], start=1):
             ws.cell(row=r, column=col, value=a[k]).font = _f()
-    _widths(ws, [30, 18, 20, 40, 12])
+    _widths(ws, [30, 18, 24, 40, 12])
 
 
 def _review_sheet(ws, items: list[dict]):
-    ws["A1"] = "Review items: flagged lines ranked by EBITDA impact"
+    ws["A1"] = "Review items: flagged division lines ranked by effect on EBITDA"
     ws["A1"].font = _f(bold=True, size=14)
-    _header_row(ws, 3, ["Rank", "Scope", "Line", "Actual ($)", "Budget ($)", "Variance ($)", "Variance %",
-                        "EBITDA impact ($)", "Fav / Unfav", "Report ID"])
+    ws["A2"] = ("P&L lines only (subtotals excluded), division level only, so nothing is counted twice. "
+                "Division EBITDA variance is shown for context.")
+    ws["A2"].font = _f(italic=True, color="595959", size=9)
+    _header_row(ws, 3, ["Rank", "Division", "Line", "Actual ($)", "Budget ($)", "Variance ($)", "Variance %",
+                        "Effect on EBITDA ($)", "Fav / Unfav", "Division EBITDA var ($)", "Report ID"])
     for i, x in enumerate(items, start=4):
-        vals = [x["rank"], x["scope"], x["label"], x["actual"], x["budget"], x["variance"], x["variance_pct"],
-                x["ebitda_impact"], "Fav" if x["favorable"] else "Unfav", x["report_id"]]
+        vals = [x["rank"], x["division"], x["label"], x["actual"], x["budget"], x["variance"], x["variance_pct"],
+                x["effect_on_ebitda"], "Fav" if x["favorable"] else "Unfav", x["division_ebitda_variance"],
+                x["report_id"]]
         for col, v in enumerate(vals, start=1):
             c = ws.cell(row=i, column=col, value=v)
             c.font = _f()
-            c.number_format = PCT if col == 7 else MONEY if 4 <= col <= 8 else "General"
+            c.number_format = PCT if col == 7 else MONEY if 4 <= col <= 8 or col == 10 else "General"
     if not items:
         ws["A4"] = "No lines over the review threshold."
     ws.freeze_panes = "A4"
-    _widths(ws, [6, 14, 18, 14, 14, 14, 11, 16, 11, 12])
+    _widths(ws, [6, 14, 18, 14, 14, 14, 11, 18, 11, 20, 12])
 
 
 def _commentary_pack_sheet(ws, run):
     ws["A1"] = "Management commentary"
     ws["A1"].font = _f(bold=True, size=14)
     if run["commentary_approved_by"]:
-        ws["A2"] = f"Approved by {run['commentary_approved_by']} at {run['commentary_approved_at']} UTC"
+        ws["A2"] = f"Approved by {run['commentary_approved_by']} at {run['commentary_approved_at']}"
     else:
         ws["A2"] = "Not approved"
     ws["A2"].font = _f(italic=True, color="595959", size=9)
@@ -716,7 +729,7 @@ def _commentary_pack_sheet(ws, run):
 def _log_sheet(ws, log: list[dict]):
     ws["A1"] = "Close log (audit trail)"
     ws["A1"].font = _f(bold=True, size=14)
-    _header_row(ws, 3, ["When (UTC)", "Step", "Actor", "Result", "Details"])
+    _header_row(ws, 3, ["When", "Step", "Actor", "Result", "Details"])
     for i, e in enumerate(log, start=4):
         details = e["details"] if isinstance(e["details"], str) else json.dumps(e["details"], default=str)
         for col, v in enumerate([e["logged_at"], e["step"], e["actor"], e["result"], details[:2000]], start=1):
@@ -724,4 +737,4 @@ def _log_sheet(ws, log: list[dict]):
             c.font = _f()
             c.alignment = Alignment(vertical="top", wrap_text=col == 5)
     ws.freeze_panes = "A4"
-    _widths(ws, [20, 12, 16, 36, 100])
+    _widths(ws, [24, 12, 16, 36, 100])

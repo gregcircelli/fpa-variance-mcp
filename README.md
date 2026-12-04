@@ -60,7 +60,7 @@ A close run is a state machine stored in SQLite. The client calls `advance_close
 2. PULL        row counts and totals by ERP and division, so the log shows what was loaded
 3. CHECKS      run_checks for the whole company
 4. MAPPING  *  only if accounts are unmapped: a proposed line for each, approved via add_account_mapping
-5. REPORTS     variance reports for consolidated, each region and each division; flagged lines ranked by EBITDA impact
+5. REPORTS     variance reports for consolidated, each region and each division; flagged division P&L lines ranked by effect on EBITDA
 6. COMMENTARY* the client drafts commentary from the reports; a person approves it
 7. PACK        exports/close_<period>.xlsx: Summary, Variance tabs, Review Items, Commentary, Close Log
 8. SIGN-OFF *  a person gives final approval; the period is CLOSED and locked
@@ -74,7 +74,7 @@ A close run is a state machine stored in SQLite. The client calls `advance_close
 - **Commentary:** this is what management reads. The client writes it, but `submit_commentary` rejects any dollar or percent figure that doesn't match a report value within rounding, and a person still has to approve it.
 - **Final sign-off:** closing locks the period, so only a person can do it, and only after the commentary is approved and the pack is exported. A closed run can't be changed; reopening needs a name and a reason.
 
-The agent never approves anything. Approvals need a named person, they come only through `add_account_mapping` or `approve_checkpoint` after the user says so in chat, and names like "agent" or "Claude" are refused. Every step writes to the close log (timestamp, step, actor, result, details), which is the audit trail and goes in the pack.
+The agent never approves anything. Approvals need a named person, they come only through `add_account_mapping` or `approve_checkpoint` after the user says so in chat, and names like "agent" or "Claude" are refused. Every step writes to the close log (UTC timestamp, step, actor, result, details), which is the audit trail and goes in the pack.
 
 **Example conversation** (synthetic)
 
@@ -93,6 +93,10 @@ Claude:  October is CLOSED. EBITDA $2.01M vs $2.03M budget (-1.0%). No open item
 ```
 
 To see the whole flow without an AI client, run `python scripts/close_demo.py 2026-10`. It works on a fresh copy of the synthetic database (so it can be rerun and never touches `data/fpa.db`), approves every checkpoint as "Demo User", tries a made-up figure and an early sign-off to show they're refused, and writes the pack to `exports/close_2026-10.xlsx`.
+
+**Review list.** Only the five P&L lines are ranked (revenue, direct labor, subcontractors, indirect labor, other opex), and only from the division reports. Gross margin and EBITDA are subtotals of those lines, and region and consolidated reports re-add the same divisions, so including them would count one miss several times. Each item shows its effect on EBITDA (a cost overrun is negative) next to its division's total EBITDA variance for context.
+
+**Known limits.** The commentary check confirms that every dollar and percent figure in the text appears somewhere in the close's reports, within rounding. It doesn't check that a figure is attributed to the right scope or carries the right sign: "Tampa EBITDA -$101K" passes because -$101K is Houston's EBITDA variance, and "$20K favorable" passes when the variance is $20K unfavorable. It's a guard against invented numbers, not a full fact-check, which is why the commentary checkpoint still needs a person's approval.
 
 ## Sample data
 

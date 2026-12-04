@@ -46,8 +46,8 @@ def commentary_from(cp: dict) -> str:
         "Divisions: " + "; ".join(f"{m['division']} {_fmt_money(m['ebitda_variance'])}" for m in movers) + ".",
     ]
     for x in cp["review_items"][:3]:
-        out.append(f"Review: {x['scope']} {x['label']} {_fmt_money(x['variance'])} vs budget "
-                   f"({_fmt_pct(x['variance_pct'])}).")
+        out.append(f"Review: {x['division']} {x['label'].lower()} {_fmt_money(x['variance'])} vs budget "
+                   f"({_fmt_pct(x['variance_pct'])}); {x['division']} EBITDA {_fmt_money(x['division_ebitda_variance'])}.")
     return "\n".join(out)
 
 
@@ -82,10 +82,11 @@ def main() -> None:
         show(res)
 
     cp = res["checkpoint"]
-    print("\n     Top review items (by EBITDA impact):")
+    print("\n     Top review items (division P&L lines, by effect on EBITDA):")
+    print(f"     {'':<3}{'Division':<11}{'Line':<16}{'Variance':>9}{'Effect on EBITDA':>18}{'Division EBITDA var':>21}")
     for x in cp["review_items"][:5]:
-        print(f"     {x['rank']}. {x['scope']:<12} {x['label']:<15} var {_fmt_money(x['variance']):>8}  "
-              f"EBITDA impact {_fmt_money(x['ebitda_impact']):>8}")
+        print(f"     {str(x['rank']) + '.':<3}{x['division']:<11}{x['label']:<16}{_fmt_money(x['variance']):>9}"
+              f"{_fmt_money(x['effect_on_ebitda']):>18}{_fmt_money(x['division_ebitda_variance']):>21}")
 
     print("\nsubmit_commentary with a made-up figure")
     try:

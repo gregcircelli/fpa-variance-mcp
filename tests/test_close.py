@@ -115,6 +115,9 @@ def test_full_happy_path(cm):
     order = [steps.index(s) for s in ["OPEN", "PULL", "CHECKS", "MAPPING", "REPORTS", "COMMENTARY", "PACK", "SIGNOFF"]]
     assert order == sorted(order)
     assert all(e["logged_at"] and e["actor"] and e["result"] for e in log)
+    assert all(e["logged_at"].endswith(" UTC") for e in log)
+    assert st["created_at"].endswith(" UTC") and st["closed_at"].endswith(" UTC")
+    assert all(a["at"].endswith(" UTC") for a in st["approvals"])
     people = {e["actor"] for e in log if e["result"] in
               ("account mapped", "commentary approved", "final sign-off, period closed")}
     assert people == {"Pat Reviewer"}
@@ -128,15 +131,33 @@ def test_full_happy_path(cm):
     assert s["ebitda"]["actual"] == e["actual"] and s["ebitda"]["variance"] == e["variance"]
 
 
-def test_review_items_ranked_by_ebitda_impact(cm):
+def test_review_items_division_pl_lines_ranked_by_effect_on_ebitda(cm):
     cid = cm.start_close(PERIOD)["close_id"]
     _to_commentary(cm, cid)
     with cm._con() as con:
-        items = review_items(cm._reports(con, cid))
-    impacts = [abs(x["ebitda_impact"]) for x in items]
-    assert impacts == sorted(impacts, reverse=True) and items[0]["rank"] == 1
-    tampa_subs = next(x for x in items if x["scope"] == "Tampa" and x["line"] == "subcontractors")
-    assert tampa_subs["variance"] > 0 and tampa_subs["ebitda_impact"] == -tampa_subs["variance"]
+        reports = cm._reports(con, cid)
+    items = review_items(reports)
+    assert items and [x["rank"] for x in items] == list(range(1, len(items) + 1))
+    effects = [abs(x["effect_on_ebitda"]) for x in items]
+    assert effects == sorted(effects, reverse=True)
+    # Only the five P&L lines, only from division reports
+    assert {x["line"] for x in items} <= set(STD_LINES)
+    divisions = {r["scope"]["name"] for r in reports if r["scope"]["level"] == "division"}
+    assert {x["division"] for x in items} <= divisions
+    assert all("ebitda_impact" not in x and "scope" not in x for x in items)
+    # Every flagged division P&L line is there, once
+    flagged = [(r["scope"]["name"], l["line"]) for r in reports if r["scope"]["level"] == "division"
+               for l in r["lines"] if l["needs_review"] and l["line"] in STD_LINES]
+    assert sorted((x["division"], x["line"]) for x in items) == sorted(flagged)
+    # Sign logic: cost overruns hurt EBITDA, revenue misses hurt EBITDA
+    tampa_subs = next(x for x in items if x["division"] == "Tampa" and x["line"] == "subcontractors")
+    assert tampa_subs["variance"] > 0 and tampa_subs["effect_on_ebitda"] == -tampa_subs["variance"]
+    houston_rev = next(x for x in items if x["division"] == "Houston" and x["line"] == "revenue")
+    assert houston_rev["variance"] < 0 and houston_rev["effect_on_ebitda"] == houston_rev["variance"]
+    # Division EBITDA variance as context
+    for x in items:
+        rep = next(r for r in reports if r["scope"]["name"] == x["division"])
+        assert x["division_ebitda_variance"] == next(l["variance"] for l in rep["lines"] if l["line"] == "ebitda")
 
 
 # ---------- commentary ----------
@@ -154,6 +175,20 @@ def test_commentary_with_made_up_number_is_rejected(cm):
     # The real figures pass, including the engine's own draft bullets
     cm.submit_commentary(cid, _good_commentary(cp))
     cm.submit_commentary(cid, "\n".join(cp["consolidated"]["draft_commentary"]))
+
+
+def test_commentary_check_known_limits(cm):
+    """Documents the README's known limit: figures are matched to the reports, not to
+    the right scope or sign. A person still has to approve the commentary."""
+    cid = cm.start_close(PERIOD)["close_id"]
+    cp = _to_commentary(cm, cid)["checkpoint"]
+    houston = next(m for m in cp["consolidated"]["ebitda_movers"] if m["division"] == "Houston")
+    e = next(l for l in cp["consolidated"]["lines"] if l["line"] == "ebitda")
+    assert e["variance"] < 0
+    wrong = (f"Tampa EBITDA {_fmt_money(houston['ebitda_variance'])}. "
+             f"Consolidated EBITDA {_fmt_money(abs(e['variance']))} favorable.")
+    cm.submit_commentary(cid, wrong)  # accepted: right figures, wrong scope and sign
+    assert cm.close_status(cid)["commentary_submitted"] and cm.close_status(cid)["approvals"][-1]["checkpoint"] == "mapping"
 
 
 def test_unsupported_figures_rounding():
@@ -250,11 +285,17 @@ def test_pack_tabs_and_figures_match_reports(cm):
     ri = wb["Review Items"]
     with cm._con() as con:
         items = review_items(cm._reports(con, cid))
-    assert ri["A4"].value == 1 and ri["B4"].value == items[0]["scope"] and ri["H4"].value == items[0]["ebitda_impact"]
+    assert [c.value for c in ri[3]][:3] == ["Rank", "Division", "Line"]
+    assert ri["H3"].value == "Effect on EBITDA ($)" and ri["J3"].value == "Division EBITDA var ($)"
+    for i, x in enumerate(items, start=4):
+        assert (ri[f"A{i}"].value, ri[f"B{i}"].value, ri[f"C{i}"].value) == (x["rank"], x["division"], x["label"])
+        assert ri[f"H{i}"].value == x["effect_on_ebitda"] and ri[f"J{i}"].value == x["division_ebitda_variance"]
     assert ri.max_row == 3 + len(items)
+    assert not {ri[f"C{i}"].value for i in range(4, ri.max_row + 1)} & {"Gross margin", "EBITDA"}
     assert "Approved by Pat Reviewer" in wb["Commentary"]["A2"].value
-    log_steps = [r[1] for r in wb["Close Log"].iter_rows(min_row=4, values_only=True)]
-    assert "SIGNOFF" in log_steps and "MAPPING" in log_steps
+    log_rows = list(wb["Close Log"].iter_rows(min_row=4, values_only=True))
+    assert "SIGNOFF" in [r[1] for r in log_rows] and "MAPPING" in [r[1] for r in log_rows]
+    assert all(r[0].endswith(" UTC") for r in log_rows)
 
 
 # ---------- MCP surface ----------
