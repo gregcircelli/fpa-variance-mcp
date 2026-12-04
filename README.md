@@ -2,6 +2,8 @@
 
 An MCP server that lets an AI assistant pull actuals and budget from a multi-ERP finance database and draft the first pass of monthly variance analysis at the division, region or consolidated level. It also runs the data checks first and won't call anything final without a human sign-off.
 
+It also includes a **month-end close agent**: one request ("close October") runs the first pass of close in a fixed order (pull, checks, mapping, variance reports, commentary, close pack, sign-off), does the mechanical work itself, and stops at each point where a person has to decide something. See [Month-end close agent](#month-end-close-agent).
+
 This is a clean-room rebuild of a tool I built in my FP&A role against our planning system (OneStream), where actuals from several ERPs are consolidated and divisions roll up into regions. That version saved me 5–10 hours a week on monthly reporting. Everything here (code, data, chart of accounts) is new and synthetic. No employer code or data is included.
 
 ## The problem

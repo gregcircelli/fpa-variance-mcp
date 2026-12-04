@@ -1,7 +1,7 @@
 [project]
 name = "fpa-variance-mcp"
 version = "0.1.0"
-description = "MCP server that drafts first-pass FP&A variance analysis across multiple ERPs, with data checks and a review gate."
+description = "MCP server for FP&A variance analysis across multiple ERPs, plus a month-end close agent with human checkpoints."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
